@@ -18,6 +18,7 @@ export default function VoiceInterview() {
   
   const recognitionRef = useRef(null);
   const transcriptRef = useRef('');
+  const manualStopRef = useRef(false); // tracks whether user clicked Stop vs browser auto-stopped
   const synthesisRef = useRef(window.speechSynthesis);
   const groqRef = useRef(new Groq({ apiKey: GROQ_API_KEY, dangerouslyAllowBrowser: true }));
   const conversationRef = useRef([
@@ -90,21 +91,21 @@ export default function VoiceInterview() {
     if (!recognitionRef.current) return;
 
     if (isMicActive) {
+      // User manually clicked Stop
+      manualStopRef.current = true;
       recognitionRef.current.stop();
       setIsMicActive(false);
-      // Submit the accumulated transcript
-      if (transcriptRef.current.trim()) {
-        getAIResponse(transcriptRef.current);
-        transcriptRef.current = '';
-      }
+      // onend will fire next; submit happens there
     } else {
       if (status === 'speaking' || status === 'thinking') return;
       try {
         transcriptRef.current = '';
+        manualStopRef.current = false;
         recognitionRef.current.start();
         setIsMicActive(true);
       } catch (e) {
-        console.log("Mic error:", e);
+        console.log("Mic start error:", e);
+        setIsMicActive(false);
       }
     }
   };
@@ -129,8 +130,22 @@ export default function VoiceInterview() {
         }
       };
 
-      recognition.onend = () => setIsMicActive(false);
-      recognition.onerror = () => setIsMicActive(false);
+      recognition.onend = () => {
+        setIsMicActive(false);
+        // If mic ended (manually OR browser auto-stop), submit whatever was captured
+        const captured = transcriptRef.current.trim();
+        if (captured) {
+          transcriptRef.current = '';
+          getAIResponse(captured);
+        }
+        manualStopRef.current = false;
+      };
+
+      recognition.onerror = (e) => {
+        console.warn('Speech recognition error:', e.error);
+        setIsMicActive(false);
+        manualStopRef.current = false;
+      };
 
       recognitionRef.current = recognition;
     }
@@ -198,13 +213,24 @@ export default function VoiceInterview() {
         </div>
       </div>
 
+      {/* Status Label */}
+      <div style={{ textAlign: 'center', fontSize: '0.8rem', color: 'var(--muted-foreground)', marginBottom: '0.5rem', minHeight: '1.2rem' }}>
+        {isMicActive && <span style={{ color: '#4285f4' }}>🎤 Listening... click mic again to submit your answer</span>}
+        {status === 'thinking' && <span style={{ color: '#6366f1' }}>⏳ Processing your response...</span>}
+        {status === 'speaking' && <span style={{ color: '#a855f7' }}>🔊 Interviewer is speaking...</span>}
+        {status === 'idle' && !isMicActive && isStarted && <span>Press the mic to start your answer</span>}
+      </div>
+
       {/* Control Bar */}
       <div className="control-bar">
-        <button className={`control-btn ${isMicActive ? 'speaking' : ''}`} onClick={toggleMic} title={isMicActive ? "Submit Answer" : "Start Speaking"}>
+        <button className={`control-btn ${isMicActive ? 'speaking' : ''}`} onClick={toggleMic} title={isMicActive ? "Submit Answer" : "Start Speaking"} disabled={status === 'speaking' || status === 'thinking'}>
           {isMicActive ? <MicOff size={24} /> : <Mic size={24} />}
         </button>
         <button className="control-btn" style={{ background: '#3c4043' }}><Settings size={22} /></button>
         <button className="control-btn" style={{ background: '#3c4043' }}><MoreVertical size={22} /></button>
+        <button className="btn-primary" onClick={handleFinish} style={{ borderRadius: '2rem', padding: '0.5rem 1.5rem', fontSize: '0.8rem' }} title="Finish and get your score">
+          Finish &amp; Score
+        </button>
         <button className="control-btn active" onClick={() => navigate('/selection')} title="End Simulation">
           <PhoneOff size={24} />
         </button>
